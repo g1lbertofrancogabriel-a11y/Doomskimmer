@@ -1,8 +1,9 @@
 import React, { useEffect } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { X, RefreshCw, AlertCircle, ArrowRight } from "lucide-react";
+import { X, RefreshCw, AlertCircle, ArrowRight, Loader2 } from "lucide-react";
 import type { ConsistencyRating, ConsistencyResult } from "../types/doomskimmer";
 import type { TtsEngineMode, TtsPlaybackState } from "../services/ttsService";
+import { sanitizeFriendlyErrorMessage } from "../services/analysisService";
 import { AudioControls } from "./AudioControls";
 
 interface ConsistencyModalProps {
@@ -11,6 +12,7 @@ interface ConsistencyModalProps {
   tabTitle: string;
   result: ConsistencyResult | null;
   error: string | null;
+  isRetrying?: boolean;
   playbackState: TtsPlaybackState;
   isMuted: boolean;
   engineMode: TtsEngineMode;
@@ -62,6 +64,7 @@ export const ConsistencyModal: React.FC<ConsistencyModalProps> = ({
   tabTitle,
   result,
   error,
+  isRetrying = false,
   playbackState,
   isMuted,
   engineMode,
@@ -82,6 +85,9 @@ export const ConsistencyModal: React.FC<ConsistencyModalProps> = ({
   }, [isOpen, onClose]);
 
   const ratingMeta = result ? getRatingMeta(result.rating) : null;
+  const friendlyErrorMessage = error
+    ? sanitizeFriendlyErrorMessage(error)
+    : null;
 
   return (
     <AnimatePresence>
@@ -130,25 +136,51 @@ export const ConsistencyModal: React.FC<ConsistencyModalProps> = ({
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-              {error ? (
-                <div className="bg-red-950/40 border border-red-500/40 rounded-xl p-5 space-y-3">
-                  <div className="flex items-start gap-3">
-                    <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
-                    <div>
-                      <h3 className="text-sm font-semibold text-red-200">
-                        Consistency Check Error
+              {friendlyErrorMessage ? (
+                <div
+                  role="alert"
+                  className="bg-black border border-[#14D800]/65 rounded-xl p-6 space-y-4 font-sans"
+                >
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-9 h-9 rounded-full bg-[#14D800]/15 border border-[#14D800]/40 flex items-center justify-center shrink-0 mt-0.5">
+                      <AlertCircle
+                        className="w-5 h-5 text-[#14D800]"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h3 className="text-sm font-semibold text-white tracking-tight">
+                        Consistency Check Temporarily Unavailable
                       </h3>
-                      <p className="text-sm text-red-300 mt-1">{error}</p>
+                      <p className="text-sm text-neutral-200 leading-relaxed">
+                        {friendlyErrorMessage}
+                      </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onRetry}
-                    className="inline-flex items-center gap-2 bg-[#14D800] hover:bg-[#19f000] text-black font-display font-bold text-xs tracking-wider uppercase px-4 py-2 rounded-full transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Retry Consistency Check</span>
-                  </button>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={onRetry}
+                      disabled={isRetrying}
+                      aria-busy={isRetrying}
+                      className="inline-flex items-center gap-2 bg-[#14D800] hover:bg-[#19f000] disabled:opacity-60 disabled:cursor-not-allowed text-black font-sans font-bold text-xs tracking-wider uppercase px-5 py-2.5 rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      {isRetrying ? (
+                        <>
+                          <Loader2
+                            className="w-3.5 h-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                          <span>RETRYING CHECK...</span>
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>RETRY CONSISTENCY CHECK</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               ) : result && ratingMeta ? (
                 <>

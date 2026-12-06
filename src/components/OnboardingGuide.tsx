@@ -202,6 +202,15 @@ export const OnboardingGuide: React.FC<OnboardingGuideProps> = ({
                           stored strictly in browser memory for your active session and cleared upon
                           sign-out.
                         </p>
+                        <p>
+                          <strong className="text-white">File Upload &amp; Fact Check:</strong>{" "}
+                          You can also upload <span className="font-mono">.pdf</span>,{" "}
+                          <span className="font-mono">.docx</span>,{" "}
+                          <span className="font-mono">.xlsx</span>, or{" "}
+                          <span className="font-mono">.pptx</span> files via the paperclip icon or
+                          drag-and-drop onto the canvas. Concept Analysis uses Google Search
+                          grounding to provide a live Fact Check indicator.
+                        </p>
                       </div>
                     </motion.div>
                   )}

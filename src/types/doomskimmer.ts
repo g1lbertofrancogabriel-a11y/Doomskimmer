@@ -14,6 +14,32 @@ export type ConsistencyRating =
   | "D-"
   | "F";
 
+export type FactCheckVerdict =
+  | "VERIFIED"
+  | "PARTIALLY_VERIFIED"
+  | "DISPUTED"
+  | "UNVERIFIABLE";
+
+export interface FactCheckClaim {
+  claim: string;
+  verdict: FactCheckVerdict;
+  explanation: string;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface FactCheckInfo {
+  overallVerdict: FactCheckVerdict;
+  summary: string;
+  claims: FactCheckClaim[];
+  sources: GroundingSource[];
+  searchQueries: string[];
+  checkedAt: string;
+}
+
 export interface TextRunNode {
   text: string;
   bold?: boolean;
@@ -76,6 +102,7 @@ export interface AnalyzeResult {
   structureSummary: string;
   aiPerception: string;
   conciseInterpretation: string;
+  factCheck: FactCheckInfo;
 }
 
 export interface ConsistencySuggestion {
@@ -95,6 +122,32 @@ export interface ConsistencyResult {
   suggestions: ConsistencySuggestion[];
 }
 
+export interface UploadedFileStructuredItem {
+  label: string;
+  value: string;
+}
+
+export interface UploadedFileQaItem {
+  id: string;
+  question: string;
+  answer: string;
+  askedAt: string;
+}
+
+export interface UploadedFileData {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  summary: string;
+  keyPoints: string[];
+  structuredData: UploadedFileStructuredItem[];
+  extractedText: string;
+  base64Data?: string;
+  geminiFileUri?: string;
+  previewObjectUrl?: string;
+  uploadedAt: string;
+}
+
 export interface SyncErrorInfo {
   code:
     | "INVALID_URL"
@@ -103,7 +156,8 @@ export interface SyncErrorInfo {
     | "NOT_FOUND"
     | "NON_EDITABLE"
     | "NETWORK_ERROR"
-    | "API_DISABLED";
+    | "API_DISABLED"
+    | "INVALID_FILE";
   title: string;
   message: string;
   hint?: string;

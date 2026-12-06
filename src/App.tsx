@@ -20,9 +20,16 @@ import {
   parseGoogleDocId,
 } from "./services/googleDocs";
 import {
+  analyzeUploadedFile,
+  askUploadedFile,
   runConceptAnalysis,
   runConsistencyCheck,
 } from "./services/analysisService";
+import {
+  MAX_CLIENT_FILE_BYTES,
+  readFileAsBase64,
+  resolveSupportedMimeType,
+} from "./services/fileUpload";
 import {
   ttsController,
   type TtsEngineMode,
@@ -34,6 +41,8 @@ import type {
   ConsistencyResult,
   GoogleDocData,
   SyncErrorInfo,
+  UploadedFileData,
+  UploadedFileQaItem,
 } from "./types/doomskimmer";
 
 export default function App() {
@@ -53,7 +62,13 @@ export default function App() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [isTabDialogOpen, setIsTabDialogOpen] = useState(false);
 
-  // Bottom control tray state: collapsed on initial entry (PDF Page 1), expands on click or doc sync (PDF Page 2)
+  // Uploaded Document/File state (.pdf, .docx, .xlsx, .pptx)
+  const [uploadedFile, setUploadedFile] = useState<UploadedFileData | null>(null);
+  const [fileQaHistory, setFileQaHistory] = useState<UploadedFileQaItem[]>([]);
+  const [isAskingFile, setIsAskingFile] = useState(false);
+  const [fileQaError, setFileQaError] = useState<string | null>(null);
+
+  // Bottom control tray state: collapsed on initial entry (PDF Page 1), expands on click or sync (PDF Page 2)
   const [isTrayExpanded, setIsTrayExpanded] = useState(false);
 
   // Analyze state
@@ -97,12 +112,40 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (uploadedFile?.previewObjectUrl) {
+        URL.revokeObjectURL(uploadedFile.previewObjectUrl);
+      }
+    };
+  }, [uploadedFile?.previewObjectUrl]);
+
   const activeTab = useMemo(() => {
     if (!doc) return null;
     return (
       doc.tabs.find((t) => t.tabId === activeTabId) || doc.tabs[0] || null
     );
   }, [doc, activeTabId]);
+
+  const activeContentPayload = useMemo(() => {
+    if (doc && activeTab) {
+      return {
+        title: doc.title,
+        tabTitle: activeTab.title,
+        content: activeTab.plainText,
+      };
+    }
+    if (uploadedFile) {
+      return {
+        title: uploadedFile.fileName,
+        tabTitle: "Uploaded File",
+        content:
+          uploadedFile.extractedText ||
+          `${uploadedFile.summary}\n\n${uploadedFile.keyPoints.join("\n")}`,
+      };
+    }
+    return null;
+  }, [doc, activeTab, uploadedFile]);
 
   const performDocSync = useCallback(
     async (rawUrl: string, tokenOverride?: string) => {
@@ -146,6 +189,8 @@ export default function App() {
       setIsTabDialogOpen(false);
       setAnalyzeResult(null);
       setConsistencyResult(null);
+      setUploadedFile(null);
+      setFileQaHistory([]);
 
       try {
         const fetched = await fetchGoogleDoc(parsed.documentId, token);
@@ -181,6 +226,103 @@ export default function App() {
     },
     [accessToken]
   );
+
+  const handleUploadFile = async (file: File) => {
+    const mimeType = resolveSupportedMimeType(file);
+    if (!mimeType) {
+      setSyncError({
+        code: "INVALID_FILE",
+        title: "Unsupported File Format",
+        message:
+          "Only PDF (.pdf), Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files are supported.",
+      });
+      return;
+    }
+
+    if (file.size > MAX_CLIENT_FILE_BYTES) {
+      setSyncError({
+        code: "INVALID_FILE",
+        title: "File Too Large",
+        message: "Please upload a document smaller than 28 MB.",
+      });
+      return;
+    }
+
+    setIsSyncing(true);
+    setSyncError(null);
+    setDoc(null);
+    setActiveTabId(null);
+    setIsTabDialogOpen(false);
+    setAnalyzeResult(null);
+    setConsistencyResult(null);
+    setFileQaHistory([]);
+    setFileQaError(null);
+
+    try {
+      const base64Data = await readFileAsBase64(file);
+      const analyzed = await analyzeUploadedFile({
+        fileName: file.name,
+        mimeType,
+        base64Data,
+      });
+
+      const previewObjectUrl =
+        mimeType === "application/pdf" ? URL.createObjectURL(file) : undefined;
+
+      setUploadedFile({
+        ...analyzed,
+        sizeBytes: analyzed.sizeBytes || file.size,
+        base64Data: analyzed.geminiFileUri ? undefined : base64Data,
+        previewObjectUrl,
+        uploadedAt: new Date().toISOString(),
+      });
+      setIsTrayExpanded(true);
+    } catch (err) {
+      setSyncError({
+        code: "INVALID_FILE",
+        title: "File Analysis Failed",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not process the uploaded file.",
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleAskFile = async (question: string) => {
+    if (!uploadedFile) return;
+    setIsAskingFile(true);
+    setFileQaError(null);
+
+    try {
+      const answer = await askUploadedFile({
+        fileName: uploadedFile.fileName,
+        mimeType: uploadedFile.mimeType,
+        base64Data: uploadedFile.base64Data,
+        geminiFileUri: uploadedFile.geminiFileUri,
+        question,
+      });
+      setFileQaHistory((prev) => [
+        {
+          id: `${Date.now()}`,
+          question,
+          answer,
+          askedAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    } catch (err) {
+      setFileQaError(
+        err instanceof Error
+          ? err.message
+          : "Unable to answer question from uploaded file."
+      );
+    } finally {
+      setIsAskingFile(false);
+    }
+  };
 
   const handleSignIn = async () => {
     setIsLoggingIn(true);
@@ -230,32 +372,34 @@ export default function App() {
   };
 
   const handleAnalyze = async () => {
-    if (!doc || !activeTab) {
+    if (isAnalyzing) return;
+    if (!activeContentPayload) {
       setSyncError({
         code: "INVALID_URL",
         title: "No Document Synchronized",
         message:
-          "Paste a Google Docs link into the header bar and click SYNC before running ANALYZE.",
+          "Paste a Google Docs link and click SYNC, or upload a PDF, Word, Excel, or PowerPoint file first.",
       });
       return;
     }
     ttsController.stop();
     setIsAnalyzing(true);
-    setAnalyzeError(null);
-    setAnalyzeResult(null);
+    if (!isAnalyzeModalOpen) {
+      setAnalyzeError(null);
+    }
 
     try {
-      const result = await runConceptAnalysis({
-        title: doc.title,
-        tabTitle: activeTab.title,
-        content: activeTab.plainText,
-      });
+      const result = await runConceptAnalysis(activeContentPayload);
       setAnalyzeResult(result);
+      setAnalyzeError(null);
       setIsAnalyzeModalOpen(true);
+      // Audio TTS only fires on successful analysis
       if (!isMuted) {
         void ttsController.speak(result.conciseInterpretation, engineMode);
       }
     } catch (err) {
+      ttsController.stop();
+      setAnalyzeResult(null);
       setAnalyzeError(
         err instanceof Error ? err.message : "Failed to analyze document."
       );
@@ -266,32 +410,34 @@ export default function App() {
   };
 
   const handleConsistencyCheck = async () => {
-    if (!doc || !activeTab) {
+    if (isCheckingConsistency) return;
+    if (!activeContentPayload) {
       setSyncError({
         code: "INVALID_URL",
         title: "No Document Synchronized",
         message:
-          "Paste a Google Docs link into the header bar and click SYNC before running CONSISTENCY CHECK.",
+          "Paste a Google Docs link and click SYNC, or upload a PDF, Word, Excel, or PowerPoint file first.",
       });
       return;
     }
     ttsController.stop();
     setIsCheckingConsistency(true);
-    setConsistencyError(null);
-    setConsistencyResult(null);
+    if (!isConsistencyModalOpen) {
+      setConsistencyError(null);
+    }
 
     try {
-      const result = await runConsistencyCheck({
-        title: doc.title,
-        tabTitle: activeTab.title,
-        content: activeTab.plainText,
-      });
+      const result = await runConsistencyCheck(activeContentPayload);
       setConsistencyResult(result);
+      setConsistencyError(null);
       setIsConsistencyModalOpen(true);
+      // Audio TTS only fires on successful consistency check
       if (!isMuted) {
         void ttsController.speak(result.spokenSummary, engineMode);
       }
     } catch (err) {
+      ttsController.stop();
+      setConsistencyResult(null);
       setConsistencyError(
         err instanceof Error
           ? err.message
@@ -346,12 +492,17 @@ export default function App() {
         onLinkChange={setLinkInput}
         onSyncSubmit={handleSyncSubmit}
         isSyncing={isSyncing}
+        onUploadFile={(file) => void handleUploadFile(file)}
       />
 
       {/* Light-Gray Document Canvas + Right-Side Black Scrollbar strictly matching PDF */}
       <DocumentCanvas
         doc={doc}
         activeTab={activeTab}
+        uploadedFile={uploadedFile}
+        fileQaHistory={fileQaHistory}
+        isAskingFile={isAskingFile}
+        fileQaError={fileQaError}
         isSyncing={isSyncing}
         syncError={syncError}
         user={user}
@@ -361,13 +512,15 @@ export default function App() {
         onRetrySync={() => void performDocSync(linkInput)}
         onOpenTabDialog={() => setIsTabDialogOpen(true)}
         onOpenGuide={() => setIsGuideOpen(true)}
+        onUploadFile={(file) => void handleUploadFile(file)}
+        onAskFile={(q) => void handleAskFile(q)}
       />
 
       {/* Bottom-Left Floating Black/Green Control Tray strictly matching PDF Page 1 & Page 2 */}
       <BottomControlTray
         isExpanded={isTrayExpanded}
         onToggleExpand={() => setIsTrayExpanded((prev) => !prev)}
-        hasActiveTab={Boolean(activeTab)}
+        hasActiveTab={Boolean(activeContentPayload)}
         isAnalyzing={isAnalyzing}
         isCheckingConsistency={isCheckingConsistency}
         onAnalyze={() => void handleAnalyze()}
@@ -386,23 +539,23 @@ export default function App() {
         />
       )}
 
-      {/* Animated Progress Bar for Consistency Check / Analysis */}
+      {/* Animated Progress Bar for Consistency Check / Analysis (hidden when retrying inside open modal) */}
       <ProgressBar
-        isVisible={isCheckingConsistency}
+        isVisible={isCheckingConsistency && !isConsistencyModalOpen}
         title="Checking Document Consistency"
         stages={[
-          "Reading synchronized tab structure and headings...",
+          "Reading synchronized document structure and headings...",
           "Checking logical coherence and claim alignment...",
           "Evaluating consistency grade (S–F) and adjustment impact...",
         ]}
       />
       <ProgressBar
-        isVisible={isAnalyzing}
-        title="Analyzing Document Concept"
+        isVisible={isAnalyzing && !isAnalyzeModalOpen}
+        title="Analyzing Concept & Grounding"
         stages={[
-          "Scanning active Google Docs tab content...",
           "Extracting central concept, claims, and purpose...",
-          "Formulating AI perception and spoken interpretation...",
+          "Cross-referencing document claims with Google Search...",
+          "Formulating AI perception, fact check, and spoken readout...",
         ]}
       />
 
@@ -415,13 +568,14 @@ export default function App() {
         onDismiss={() => setIsGuideOpen(false)}
       />
 
-      {/* Analyze Perception Modal + Robotic Audio */}
+      {/* Analyze Perception & Fact Check Modal + Robotic Audio */}
       <AnalyzeModal
         isOpen={isAnalyzeModalOpen}
-        docTitle={doc?.title || "Document"}
-        tabTitle={activeTab?.title || "Tab"}
+        docTitle={activeContentPayload?.title || "Document"}
+        tabTitle={activeContentPayload?.tabTitle || "Tab"}
         result={analyzeResult}
         error={analyzeError}
+        isRetrying={isAnalyzing}
         playbackState={playbackState}
         isMuted={isMuted}
         engineMode={engineMode}
@@ -436,10 +590,11 @@ export default function App() {
       {/* Consistency Check Rating & Suggestions Modal + Robotic Audio */}
       <ConsistencyModal
         isOpen={isConsistencyModalOpen}
-        docTitle={doc?.title || "Document"}
-        tabTitle={activeTab?.title || "Tab"}
+        docTitle={activeContentPayload?.title || "Document"}
+        tabTitle={activeContentPayload?.tabTitle || "Tab"}
         result={consistencyResult}
         error={consistencyError}
+        isRetrying={isCheckingConsistency}
         playbackState={playbackState}
         isMuted={isMuted}
         engineMode={engineMode}

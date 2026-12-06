@@ -5,9 +5,13 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
+  FileText,
   Layers,
+  Loader2,
   LogOut,
+  MessageSquare,
   RefreshCw,
+  Send,
   ShieldAlert,
 } from "lucide-react";
 import type {
@@ -17,12 +21,19 @@ import type {
   StructuralNode,
   SyncErrorInfo,
   TextRunNode,
+  UploadedFileData,
+  UploadedFileQaItem,
 } from "../types/doomskimmer";
 import { GoogleSignInButton } from "./GoogleSignInButton";
+import { formatFileSize } from "../services/fileUpload";
 
 interface DocumentCanvasProps {
   doc: GoogleDocData | null;
   activeTab: DocumentTabInfo | null;
+  uploadedFile: UploadedFileData | null;
+  fileQaHistory: UploadedFileQaItem[];
+  isAskingFile: boolean;
+  fileQaError: string | null;
   isSyncing: boolean;
   syncError: SyncErrorInfo | null;
   user: AuthUserInfo | null;
@@ -32,6 +43,8 @@ interface DocumentCanvasProps {
   onRetrySync: () => void;
   onOpenTabDialog: () => void;
   onOpenGuide: () => void;
+  onUploadFile: (file: File) => void;
+  onAskFile: (question: string) => void;
 }
 
 function renderRuns(runs: TextRunNode[]) {
@@ -135,6 +148,10 @@ function renderStructuralNode(node: StructuralNode, idx: number) {
 export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
   doc,
   activeTab,
+  uploadedFile,
+  fileQaHistory,
+  isAskingFile,
+  fileQaError,
   isSyncing,
   syncError,
   user,
@@ -144,12 +161,19 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
   onRetrySync,
   onOpenTabDialog,
   onOpenGuide,
+  onUploadFile,
+  onAskFile,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [thumbTopRatio, setThumbTopRatio] = useState(0);
   const [thumbHeightRatio, setThumbHeightRatio] = useState(0.2);
   const [viewMode, setViewMode] = useState<"embed" | "api">("embed");
+  const [fileViewMode, setFileViewMode] = useState<"summary" | "ask" | "pdf">(
+    "summary"
+  );
+  const [questionDraft, setQuestionDraft] = useState("");
+  const [isDragActive, setIsDragActive] = useState(false);
   const [embedBlockedNotice, setEmbedBlockedNotice] = useState(false);
   const [dismissedReadOnlyBanner, setDismissedReadOnlyBanner] = useState(false);
 
@@ -160,6 +184,13 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
       setViewMode("embed");
     }
   }, [doc?.documentId]);
+
+  useEffect(() => {
+    if (uploadedFile) {
+      setFileViewMode("summary");
+      setQuestionDraft("");
+    }
+  }, [uploadedFile?.uploadedAt]);
 
   const syncScrollbar = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -184,7 +215,7 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
     syncScrollbar();
     window.addEventListener("resize", syncScrollbar);
     return () => window.removeEventListener("resize", syncScrollbar);
-  }, [syncScrollbar, doc, activeTab, viewMode]);
+  }, [syncScrollbar, doc, activeTab, viewMode, uploadedFile, fileViewMode, fileQaHistory]);
 
   const handleTrackPointer = (clientY: number) => {
     const track = trackRef.current;
@@ -212,6 +243,32 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
     window.addEventListener("mouseup", onUp);
   };
 
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (!isDragActive) setIsDragActive(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragActive(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragActive(false);
+    const dropped = e.dataTransfer.files?.[0];
+    if (dropped) {
+      onUploadFile(dropped);
+    }
+  };
+
+  const handleQuestionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!questionDraft.trim() || isAskingFile) return;
+    onAskFile(questionDraft.trim());
+    setQuestionDraft("");
+  };
+
   const embedUrlWithTab =
     doc && activeTab
       ? `${doc.embedUrl}${
@@ -226,9 +283,28 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
       {/* Light-Gray Document Canvas matching exact PDF proportions and sharp corners */}
       <section
         aria-label="Document projection canvas"
-        className="flex-1 bg-[#CBD4DE] flex flex-col min-w-0 min-h-0 overflow-hidden relative"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`flex-1 bg-[#CBD4DE] flex flex-col min-w-0 min-h-0 overflow-hidden relative transition-shadow ${
+          isDragActive ? "ring-4 ring-[#14D800] ring-inset" : ""
+        }`}
       >
-        {/* Syncing Skeleton State */}
+        {/* Drag overlay */}
+        {isDragActive && (
+          <div className="absolute inset-0 z-20 bg-black/75 flex items-center justify-center p-6 pointer-events-none">
+            <div className="border-2 border-dashed border-[#14D800] rounded-2xl px-8 py-6 text-center text-white">
+              <p className="font-display font-bold text-base tracking-wider uppercase text-[#14D800]">
+                Drop Document to Analyze
+              </p>
+              <p className="text-xs text-neutral-300 mt-1">
+                Supports PDF (.pdf), Word (.docx), Excel (.xlsx), and PowerPoint (.pptx)
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Syncing / File Parsing Skeleton State */}
         {isSyncing && (
           <div className="flex-1 flex flex-col items-center justify-center p-8">
             <div className="w-full max-w-2xl bg-white/95 rounded-xl p-8 shadow-sm space-y-4 animate-pulse">
@@ -242,13 +318,13 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
                 <div className="h-3.5 bg-neutral-200 rounded w-3/4" />
               </div>
               <p className="text-xs font-mono-tabular text-neutral-500 pt-2">
-                Connecting to Google Docs API v1 and inspecting tabs...
+                Synchronizing document content and structure...
               </p>
             </div>
           </div>
         )}
 
-        {/* Sync Error / Auth Required State */}
+        {/* Sync / File Error State */}
         {!isSyncing && syncError && (
           <div className="flex-1 flex items-center justify-center p-6">
             <div className="w-full max-w-lg bg-white rounded-2xl p-6 sm:p-7 shadow-md border border-neutral-200 space-y-4">
@@ -294,7 +370,7 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
         )}
 
         {/* Empty / Idle State matching exact PDF centered text */}
-        {!isSyncing && !syncError && !doc && (
+        {!isSyncing && !syncError && !doc && !uploadedFile && (
           <div className="flex-1 flex items-center justify-center p-6 text-center select-none">
             <p className="text-[15px] sm:text-[17px] font-normal text-neutral-900 tracking-tight">
               real-time view of the document here
@@ -302,7 +378,242 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
           </div>
         )}
 
-        {/* Populated Document View */}
+        {/* Uploaded File View (.pdf, .docx, .xlsx, .pptx) */}
+        {!isSyncing && !syncError && uploadedFile && !doc && (
+          <div className="flex-1 flex flex-col min-h-0">
+            <div className="bg-neutral-900 text-neutral-100 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileText className="w-4 h-4 text-[#14D800] shrink-0" aria-hidden="true" />
+                <span className="text-sm font-semibold text-white truncate max-w-[220px] sm:max-w-xs">
+                  {uploadedFile.fileName}
+                </span>
+                <span className="text-xs text-neutral-400 font-mono-tabular shrink-0">
+                  · {formatFileSize(uploadedFile.sizeBytes)}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div
+                  className="inline-flex items-center p-0.5 rounded-lg bg-black border border-neutral-800"
+                  role="tablist"
+                  aria-label="Uploaded file view mode"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={fileViewMode === "summary"}
+                    onClick={() => setFileViewMode("summary")}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      fileViewMode === "summary"
+                        ? "bg-[#14D800] text-black font-semibold"
+                        : "text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Summary &amp; Data</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={fileViewMode === "ask"}
+                    onClick={() => setFileViewMode("ask")}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      fileViewMode === "ask"
+                        ? "bg-[#14D800] text-black font-semibold"
+                        : "text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Ask File</span>
+                  </button>
+                  {uploadedFile.previewObjectUrl && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={fileViewMode === "pdf"}
+                      onClick={() => setFileViewMode("pdf")}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        fileViewMode === "pdf"
+                          ? "bg-[#14D800] text-black font-semibold"
+                          : "text-neutral-400 hover:text-white"
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>PDF View</span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenGuide}
+                  title="Open 8-Step Guide"
+                  aria-label="Open 8-Step Guide"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 transition-colors cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={scrollContainerRef}
+              onScroll={syncScrollbar}
+              className="flex-1 overflow-y-auto doom-scroll-container relative"
+            >
+              {fileViewMode === "pdf" && uploadedFile.previewObjectUrl ? (
+                <iframe
+                  src={uploadedFile.previewObjectUrl}
+                  title={uploadedFile.fileName}
+                  className="w-full h-full min-h-[600px] border-0 bg-white"
+                />
+              ) : fileViewMode === "ask" ? (
+                <div className="p-5 sm:p-8 flex justify-center">
+                  <div className="w-full max-w-3xl bg-white rounded-md shadow-sm border border-neutral-200 p-6 sm:p-8 space-y-5">
+                    <div>
+                      <h2 className="text-lg font-bold text-neutral-950">
+                        Ask Questions Grounded in {uploadedFile.fileName}
+                      </h2>
+                      <p className="text-xs text-neutral-500 mt-0.5">
+                        Answers are generated strictly from the uploaded file via Gemini 4 Hydrogen.
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleQuestionSubmit} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={questionDraft}
+                        onChange={(e) => setQuestionDraft(e.target.value)}
+                        placeholder="Ask about metrics, conclusions, sections, or data..."
+                        disabled={isAskingFile}
+                        className="flex-1 rounded-xl border border-neutral-300 px-4 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-black"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!questionDraft.trim() || isAskingFile}
+                        className="inline-flex items-center gap-1.5 bg-black hover:bg-neutral-800 disabled:opacity-50 text-[#14D800] font-display font-bold text-xs tracking-wider uppercase px-5 py-2.5 rounded-xl transition-colors cursor-pointer shrink-0"
+                      >
+                        {isAskingFile ? (
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>Ask</span>
+                      </button>
+                    </form>
+
+                    {fileQaError && (
+                      <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                        {fileQaError}
+                      </div>
+                    )}
+
+                    <div className="space-y-4">
+                      {fileQaHistory.length === 0 ? (
+                        <p className="text-sm text-neutral-500 italic">
+                          No questions asked yet. Enter a question above to inspect details inside the uploaded file.
+                        </p>
+                      ) : (
+                        fileQaHistory.map((qa) => (
+                          <div
+                            key={qa.id}
+                            className="p-4 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2"
+                          >
+                            <p className="text-xs font-bold text-neutral-900">
+                              Q: {qa.question}
+                            </p>
+                            <p className="text-sm text-neutral-700 leading-relaxed whitespace-pre-wrap">
+                              {qa.answer}
+                            </p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-5 sm:p-8 flex justify-center">
+                  <article className="w-full max-w-3xl bg-white rounded-md shadow-sm border border-neutral-200 px-7 sm:px-12 py-9 sm:py-11 space-y-7">
+                    <header className="pb-5 border-b border-neutral-200">
+                      <p className="text-xs font-mono-tabular uppercase tracking-wider text-neutral-500">
+                        Uploaded Document · {formatFileSize(uploadedFile.sizeBytes)}
+                      </p>
+                      <h1 className="text-2xl sm:text-3xl font-bold text-neutral-950 mt-1">
+                        {uploadedFile.fileName}
+                      </h1>
+                    </header>
+
+                    <section className="space-y-2">
+                      <h2 className="text-xs font-mono-tabular uppercase tracking-wider text-neutral-500">
+                        Executive Summary
+                      </h2>
+                      <p className="text-[15px] text-neutral-800 leading-relaxed">
+                        {uploadedFile.summary}
+                      </p>
+                    </section>
+
+                    <section className="space-y-2.5">
+                      <h2 className="text-xs font-mono-tabular uppercase tracking-wider text-neutral-500">
+                        Key Points
+                      </h2>
+                      <ul className="space-y-2">
+                        {uploadedFile.keyPoints.map((pt, i) => (
+                          <li
+                            key={i}
+                            className="flex items-start gap-2.5 text-sm text-neutral-800 bg-neutral-50 border border-neutral-200 rounded-lg px-3.5 py-2.5"
+                          >
+                            <span className="font-mono-tabular text-xs font-bold text-emerald-700 mt-0.5 shrink-0">
+                              0{i + 1}.
+                            </span>
+                            <span className="leading-relaxed">{pt}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+
+                    {uploadedFile.structuredData.length > 0 && (
+                      <section className="space-y-2.5">
+                        <h2 className="text-xs font-mono-tabular uppercase tracking-wider text-neutral-500">
+                          Extracted Structured Data
+                        </h2>
+                        <div className="overflow-x-auto border border-neutral-200 rounded-lg">
+                          <table className="w-full text-left border-collapse text-sm">
+                            <tbody>
+                              {uploadedFile.structuredData.map((row, idx) => (
+                                <tr
+                                  key={idx}
+                                  className={idx > 0 ? "border-t border-neutral-200" : ""}
+                                >
+                                  <th className="w-1/3 bg-neutral-50 px-3.5 py-2.5 font-semibold text-neutral-900 align-top border-r border-neutral-200">
+                                    {row.label}
+                                  </th>
+                                  <td className="px-3.5 py-2.5 text-neutral-700 align-top">
+                                    {row.value}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </section>
+                    )}
+
+                    <section className="space-y-2 pt-2 border-t border-neutral-200">
+                      <h2 className="text-xs font-mono-tabular uppercase tracking-wider text-neutral-500">
+                        Extracted Document Content
+                      </h2>
+                      <div className="text-sm text-neutral-700 leading-relaxed whitespace-pre-wrap">
+                        {uploadedFile.extractedText}
+                      </div>
+                    </section>
+                  </article>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Populated Google Doc View */}
         {!isSyncing && !syncError && doc && activeTab && (
           <div className="flex-1 flex flex-col min-h-0">
             <div className="bg-neutral-900 text-neutral-100 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 shrink-0">
